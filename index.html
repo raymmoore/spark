@@ -131,6 +131,7 @@ if(a){a.innerHTML='<p class="msg" style="color:#ff8a8a">'+
 'Error: '+m+' (line '+l+')</p>';}
 };
 </script>
+<script src="config.js"></script>
 <script>
 var A=document.getElementById('app');
 var FAM='MOORE \u2013 4';
@@ -258,6 +259,10 @@ if(!security){security={};store.security=security;}
 for(var z=0;z<ORDER.length;z++){
 if(!(data[ORDER[z]] instanceof Array)){data[ORDER[z]]=[];}
 }
+/* ideas shared by the old version never left this phone: mark them private so they can be shared for real */
+for(var z=0;z<ORDER.length;z++){
+data[ORDER[z]].forEach(function(it){if(it.sh&&!it.rid){it.sh=false;}});
+}
 var saveWarned=false;
 function persist(){
 try{localStorage.setItem(KEY,JSON.stringify(store));saveWarned=false;return true;}
@@ -278,7 +283,7 @@ h.innerHTML=logo(sz);
 return h;
 }
 function home(){
-famOK=false;stopRec();cur=null;A.innerHTML='';
+stopRec();cur=null;A.innerHTML='';
 add(A,header(200));
 add(A,el('div','mut note',"Who's dreaming today?"));
 var g=add(A,el('div','grid'));
@@ -546,11 +551,14 @@ if(conf.value.replace(/^\s+|\s+$/g,'')!==P[k].name){
 e.textContent='Name does not match. Type "'+P[k].name+'" exactly.';
 return;
 }
-delete pins[k];
-delete security[k];
-data[k]=[];
-persist();
-lock(k);
+function wipe(){delete pins[k];delete security[k];data[k]=[];persist();lock(k);}
+var ids=data[k].filter(function(it){return it.rid;}).map(function(it){return it.rid;});
+if(!ids.length){wipe();return;}
+go.disabled=true;e.textContent='Erasing...';
+api('DELETE','shared_ideas?id=in.('+ids.join(',')+')').then(wipe,function(){
+go.disabled=false;e.textContent='';
+if(confirm('The ideas you shared could not be removed from '+FAM+' right now. Erase this phone anyway? You can remove the shared ones later from the '+FAM+' page.')){wipe();}
+});
 };
 var back=add(A,el('button','ob','Cancel'));
 back.style.marginTop='10px';
@@ -887,12 +895,11 @@ add(mw,vid);
 }
 }
 }
-if(it.sh&&it.cheers&&it.cheers.length){
-add(d,el('div','gold small',
-'Cheered by '+it.cheers.join(', ')));
-}
-
 var r=add(d,el('div','row'));
+var cerr=add(d,el('div','err'));
+function done(){persist();if(cur!==k)return;if(document.getElementById('list')){list();}else if(document.getElementById('gate')){vault(k);}}
+function working(btn,msg){btn.disabled=true;cerr.style.color='#a8a8a8';cerr.textContent=msg;}
+function failed(btn,x){btn.disabled=false;cerr.style.color='';cerr.textContent=errText(x);if(document.getElementById('gate')){alert(errText(x));vault(k);}}
 
 var ed=add(r,el('button','ob','Edit'));
 ed.onclick=function(ev){
@@ -922,10 +929,12 @@ d.insertBefore(saveRow,r);
 sv.onclick=function(e){
 e.stopPropagation();
 var v=ta.value.replace(/^\s+|\s+$/g,'');
-if(!v){return;}
-it.t=v;
-persist();
-list();
+if(!v&&!(it.media&&it.media.length)){return;}
+if(!it.rid){it.t=v;done();return;}
+working(sv,'Saving...');
+needFamily(function(){
+api('PATCH','shared_ideas?id=eq.'+it.rid,{body:v}).then(function(){it.t=v;done();},function(x){failed(sv,x);});
+},function(){vault(k);});
 };
 ca.onclick=function(e){
 e.stopPropagation();
@@ -938,317 +947,339 @@ var sh=add(r,el('button','ob',
 it.sh?'Make private':'Share to '+FAM));
 sh.onclick=function(ev){
 ev.stopPropagation();
-it.sh=!it.sh;
-if(!it.sh){it.cheers=[];}
-persist();list();
+if(it.sh){
+if(!confirm('Take this idea out of '+FAM+'? Its cheers and comments will be deleted.'))return;
+needFamily(function(){
+working(sh,'Removing...');
+api('DELETE','shared_ideas?id=eq.'+it.rid).then(function(){it.sh=false;delete it.rid;done();},function(x){failed(sh,x);});
+},function(){vault(k);});
+return;
+}
+needFamily(function(){
+working(sh,'Sharing...');
+var id=newId(),m=it.media||[];
+api('POST','shared_ideas',{id:id,author:k,body:it.t||'',media:m,media_count:m.length,idea_date:it.d||''}).then(function(){
+it.sh=true;it.rid=id;done();
+},function(x){failed(sh,x);});
+},function(){vault(k);});
 };
 
 var del=add(r,el('button','ob'));
 del.innerHTML=icon('trash');
 del.onclick=function(ev){
 ev.stopPropagation();
-if(confirm('Delete this idea?')){
-arr.splice(idx,1);persist();list();
-}
+if(!confirm(it.sh?'Delete this idea? It will also disappear from '+FAM+'.':'Delete this idea?'))return;
+function gone(){var n=arr.indexOf(it);if(n>-1){arr.splice(n,1);}done();}
+if(!it.rid){gone();return;}
+needFamily(function(){
+working(del,'Deleting...');
+api('DELETE','shared_ideas?id=eq.'+it.rid).then(gone,function(x){failed(del,x);});
+},function(){vault(k);});
 };
 }
-function shared(k,it,from){
-var d=add(A,el('div','card shared-post'));
-var head=add(d,el('div','bar'));
-add(head,el('div','post-author',P[k].name));
-if(it.d){add(head,el('div','post-date',it.d));}
-var st=add(d,el('div','itxt'));
-st.innerHTML=linkify(it.t||'');
-if(it.media&&it.media.length){
-var mw=add(d,el('div','card-media'));
-for(var mi=0;mi<it.media.length;mi++){
-var md=it.media[mi];
-if(md.type==='image'){
-var im=el('img');im.src=md.data;im.alt='Photo';
-add(mw,im);
-}else if(md.type==='video'){
-var vid=el('video');vid.src=md.data;vid.controls=true;
-add(mw,vid);
+/* ---------- Family sharing (Supabase) ---------- */
+var SB_URL='https://xuzocjkmzdagjdllsftz.supabase.co';
+var SB_KEY=String(window.SPARK_KEY||'').replace(/\s+/g,'');
+var FAM_LOGIN='family@spark.invalid';
+var SKEY='spark_family_session';
+var session=null,refreshing=null,mediaCache={},campTimer=null;
+function loadSession(){try{session=JSON.parse(localStorage.getItem(SKEY)||'null');}catch(e){session=null;}}
+loadSession();
+function saveSession(j){
+session=j?{a:j.access_token,r:j.refresh_token,x:Date.now()+(j.expires_in||3600)*1000}:null;
+try{if(session){localStorage.setItem(SKEY,JSON.stringify(session));}else{localStorage.removeItem(SKEY);}}catch(e){}
 }
+function newId(){
+if(window.crypto&&crypto.randomUUID){return crypto.randomUUID();}
+return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g,function(){return Math.floor(Math.random()*16).toString(16);});
 }
+function fail(kind){var e=new Error(kind);e.kind=kind;return e;}
+function errText(x){
+var k=x&&x.kind;
+if(k==='setup')return 'Family sharing is not connected yet.';
+if(k==='login')return 'Please enter the family password again: open '+FAM+' from the home screen.';
+if(k==='offline')return 'Could not reach '+FAM+'. Check your internet and try again.';
+if(k==='password')return 'That password is not right.';
+if(k==='busy')return 'Too many tries. Wait a few minutes and try again.';
+if(k==='gone')return 'That idea or comment is no longer there. Tap Refresh.';
+return 'Something went wrong'+(x&&x.status?' (code '+x.status+')':'')+'. Please try again.';
 }
-if(it.cheers&&it.cheers.length){
-add(d,el('div','gold small',
-'Cheered by '+it.cheers.join(', ')));
+function send(url,opt){
+return fetch(SB_URL+url,opt).then(null,function(){throw fail('offline');});
 }
-/* comments + nested replies */
-if(!it.comments){it.comments=[];}
-
-function renderComment(parent, cm, path, depth){
-/* path is array of indexes into nested comments arrays */
-var cdiv=add(parent,el('div','comment'+(depth>0?' reply':'')));
-var whoRow=add(cdiv,el('div'));
-var whoEl=add(whoRow,el('span','who',cm.from));
-whoEl.style.display='inline';
-var isAuthor=from&&P[from]&&P[from].name===cm.from;
-if(isAuthor){
-var ed=add(whoRow,el('button','cedit','Edit'));
-ed.onclick=function(){
-var ta=el('textarea');
-ta.value=cm.text;
-ta.style.marginTop='6px';
-ta.rows=3;
-cdiv.innerHTML='';
-add(cdiv,el('div','who',cm.from+' (editing)'));
-add(cdiv,ta);
-autoGrow(ta,72);
-var br=add(cdiv,el('div','row'));
-var sv=add(br,el('button','gb','Save'));
-var ca=add(br,el('button','ob','Cancel'));
-var delc=add(br,el('button','ob'));
-delc.innerHTML=icon('trash');
-sv.onclick=function(){
-var v=ta.value.replace(/^\s+|\s+$/g,'');
-if(!v)return;
-cm.text=v;
-cm.d=new Date().toLocaleDateString();
-persist();camp();
-};
-ca.onclick=function(){camp();};
-delc.onclick=function(){
-if(confirm('Delete this comment?')){
-/* remove from parent array */
-var arr=it.comments;
-for(var p=0;p<path.length-1;p++){
-arr=arr[path[p]].replies;
-}
-arr.splice(path[path.length-1],1);
-persist();camp();
-}
-};
-ta.focus();
-};
-}
-if(from){
-var rb=add(whoRow,el('button','reply-btn','Reply'));
-rb.onclick=function(){
-if(cdiv.querySelector('.comment-box'))return;
-var box=el('div','comment-box reply-box');
-var ta=el('textarea');
-ta.placeholder='Reply to '+cm.from+'...';
-ta.rows=2;
-add(box,ta);
-autoGrow(ta,56);
-var br=add(box,el('div','row'));
-var post=add(br,el('button','gb','Post'));
-var cancel=add(br,el('button','ob','Cancel'));
-post.onclick=function(){
-var v=ta.value.replace(/^\s+|\s+$/g,'');
-if(!v)return;
-if(!cm.replies)cm.replies=[];
-cm.replies.push({
-from:P[from].name,
-text:v,
-d:new Date().toLocaleDateString(),
-replies:[]
+function auth(grant,body){
+if(!SB_KEY||SB_KEY.indexOf('PASTE')===0){return Promise.reject(fail('setup'));}
+return send('/auth/v1/token?grant_type='+grant,{method:'POST',
+headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){
+if(r.ok){return r.json().then(function(j){saveSession(j);});}
+return r.json().then(null,function(){return {};}).then(function(j){
+var e;
+if(r.status===429){e=fail('busy');}
+else if(r.status===400&&(j.error_code==='invalid_credentials'||grant==='refresh_token')){e=fail(grant==='password'?'password':'login');}
+else{e=fail('other');}
+e.status=r.status;throw e;
 });
-persist();camp();
-};
-cancel.onclick=function(){box.remove();};
-cdiv.appendChild(box);
-ta.focus();
-};
-}
-add(cdiv,el('div','ct',cm.text));
-if(cm.d){add(cdiv,el('div','cd',cm.d));}
-if(cm.replies&&cm.replies.length){
-for(var ri=0;ri<cm.replies.length;ri++){
-renderComment(cdiv, cm.replies[ri], path.concat([ri]), depth+1);
-}
-}
-}
-
-if(it.comments.length){
-var cw=add(d,el('div','comments'));
-for(var ci=0;ci<it.comments.length;ci++){
-if(!it.comments[ci].replies)it.comments[ci].replies=[];
-renderComment(cw, it.comments[ci], [ci], 0);
-}
-}
-
-var row=add(d,el('div','row'));
-row.style.marginTop='8px';
-/* Cheer */
-if(from&&from!==k&&
-(!it.cheers||it.cheers.indexOf(P[from].name)<0)){
-var b=add(row,el('button','ob'));
-b.innerHTML=icon('flame')+' Cheer';
-b.onclick=function(){
-if(!it.cheers)it.cheers=[];
-it.cheers.push(P[from].name);persist();camp();
-};
-}
-/* Top-level Comment */
-if(from){
-var cb=add(row,el('button','ob'));
-cb.innerHTML=icon('message')+' Comment';
-cb.onclick=function(){
-var existing=d.querySelectorAll('.comment-box');
-var topOpen=false;
-for(var xi=0;xi<existing.length;xi++){
-if(!existing[xi].className || existing[xi].className.indexOf('reply-box')<0){
-topOpen=true;break;
-}
-}
-if(topOpen)return;
-var box=el('div','comment-box');
-var ta=el('textarea');
-ta.placeholder='Write a comment...';
-ta.rows=3;
-add(box,ta);
-autoGrow(ta,72);
-var br=add(box,el('div','row'));
-var post=add(br,el('button','gb','Post'));
-var cancel=add(br,el('button','ob','Cancel'));
-post.onclick=function(){
-var v=ta.value.replace(/^\s+|\s+$/g,'');
-if(!v)return;
-if(!it.comments)it.comments=[];
-it.comments.push({
-from:P[from].name,
-text:v,
-d:new Date().toLocaleDateString(),
-replies:[]
 });
-persist();
-camp();
-};
-cancel.onclick=function(){box.remove();};
-d.appendChild(box);
-ta.focus();
-};
 }
+function refresh(){
+if(refreshing){return refreshing;}
+var used=session&&session.r;
+if(!used){return Promise.reject(fail('login'));}
+refreshing=auth('refresh_token',{refresh_token:used}).then(function(){refreshing=null;},function(e){
+refreshing=null;
+if(e.kind==='login'){
+loadSession();
+if(session&&session.r!==used){return;}
+saveSession(null);
 }
-var famOK=false;
-function camp(){
-if(famOK){campShow();return;}
-famGate();
+throw e;
+});
+return refreshing;
 }
+function api(method,path,body){
+function go(){
+var h={apikey:SB_KEY,Authorization:'Bearer '+session.a,'Content-Type':'application/json'};
+if(method!=='GET'){h.Prefer='return=minimal';}
+return send('/rest/v1/'+path,{method:method,headers:h,cache:'no-store',
+body:body===undefined?undefined:JSON.stringify(body)});
+}
+if(!session){return Promise.reject(fail('login'));}
+var ready=session.x-Date.now()<60000?refresh():Promise.resolve();
+return ready.then(go).then(function(r){
+if(r.status===401){return refresh().then(go);}
+return r;
+}).then(function(r){
+if(r.ok){return method==='GET'?r.json():null;}
+var e=fail(r.status===409?'gone':'other');e.status=r.status;throw e;
+});
+}
+/* runs next() straight away if this phone already has the family password, otherwise asks for it */
+function needFamily(next,back){
+if(session){next();return;}
+famGate(next,back);
+}
+function camp(){needFamily(campShow,famBack);}
 function famBack(){if(cur){vault(cur);}else{home();}}
-function famGate(reset){
+function famGate(next,back){
+stopRec();
 A.innerHTML='';
 add(A,header(200));
-var first=!store.famCode||reset===true;
-add(A,el('div','mut note',first?
-'Set a family code for '+FAM:
-FAM+' is locked'));
-add(A,el('div','mut',first?
-'Choose 4 numbers. Share this code only with your family. You will need it to open the family page.':
-'Enter the 4-digit family code'));
-var i=el('input','pin');
+add(A,el('div','mut note','Welcome to '+FAM));
+add(A,el('div','mut note','Enter the family password. You only need to do this once on this phone.'));
+var i=el('input');
 i.type='password';
-i.setAttribute('inputmode','numeric');
-i.maxLength=4;
-i.placeholder='4-digit code';
+i.placeholder='Family password';
+i.autocomplete='current-password';
+i.setAttribute('autocapitalize','none');
+i.setAttribute('autocorrect','off');
+i.spellcheck=false;
+i.style.marginTop='14px';
 add(A,i);
+var show=add(A,el('button','ob','Show password'));
+show.style.marginTop='8px';
+show.onclick=function(){
+var h=i.type==='password';i.type=h?'text':'password';
+show.textContent=h?'Hide password':'Show password';
+};
 var e=add(A,el('div','err'));
 i.oninput=function(){e.textContent='';};
-var b=add(A,el('button','gb full',first?'Set family code':'Open'));
+var b=add(A,el('button','gb full','Open'));
+b.id='gate';
 b.onclick=function(){
-var v=i.value;
-if(!/^[0-9]{4}$/.test(v)){e.textContent='Code must be exactly 4 digits (0–9)';return;}
-if(first){
-var oldCode=store.famCode;
-store.famCode=v;
-if(!persist()){if(oldCode){store.famCode=oldCode;}else{delete store.famCode;}return;}
-famOK=true;campShow();return;
-}
-if(v===store.famCode){famOK=true;campShow();}
-else{e.textContent='That code is not right';i.value='';}
+var v=i.value.replace(/^\s+|\s+$/g,'');
+if(!v){e.textContent='Please enter the family password';return;}
+if(b.disabled)return;
+b.disabled=true;b.textContent='Checking...';
+auth('password',{email:FAM_LOGIN,password:v}).then(function(){
+if(document.body.contains(b)){next();}
+},function(x){
+b.disabled=false;b.textContent='Open';e.textContent=errText(x);
+});
 };
 i.onkeydown=function(ev){if(ev.keyCode===13){b.onclick();}};
-var back=add(A,el('button','ob','Back'));
-back.style.marginTop='10px';
-back.onclick=famBack;
-if(!first){
-var fg=add(A,el('button','ob','Forgot the code?'));
-fg.style.marginTop='10px';
-fg.onclick=famForgot;
-}
+var bk=add(A,el('button','ob','Back'));
+bk.style.marginTop='10px';
+bk.onclick=back;
 i.focus();
 }
-function famForgot(){
-A.innerHTML='';
-add(A,header(200));
-add(A,el('div','mut note','Reset the family code'));
-add(A,el('div','mut','Pick your name and answer your security question.'));
-var msg=add(A,el('div','err'));
-for(var n=0;n<ORDER.length;n++){
-(function(k){
-var b=add(A,el('button','who',P[k].name));
-b.style.marginTop='10px';
-b.onclick=function(){
-if(security[k]&&security[k].q){famAsk(k);}
-else{msg.textContent=P[k].name+' has not set up a vault on this phone, so there is no security question to answer. Pick someone who has.';}
-};
-})(ORDER[n]);
+function day(ts){return ts?new Date(ts).toLocaleDateString():'';}
+function nameOf(k){return P[k]?P[k].name:'Family';}
+function showMedia(box,list){
+box.innerHTML='';
+(list||[]).forEach(function(md){
+if(!md||typeof md.data!=='string')return;
+if(md.type==='image'&&md.data.indexOf('data:image/')===0){
+var im=el('img');im.src=md.data;im.alt='Photo';add(box,im);
+}else if(md.type==='video'&&md.data.indexOf('data:video/')===0){
+var v=el('video');v.src=md.data;v.controls=true;add(box,v);
 }
-var back=add(A,el('button','ob','Back'));
-back.style.marginTop='14px';
-back.onclick=function(){famGate();};
+});
 }
-function famAsk(k){
-A.innerHTML='';
-add(A,header(200));
-add(A,el('div','mut note',P[k].name+', answer your security question'));
-add(A,el('div','gold ttl',security[k].q));
-var ans=el('input');
-ans.type='password';
-ans.placeholder='Your answer';
-ans.style.marginTop='8px';
-add(A,ans);
-var e=add(A,el('div','err'));
-ans.oninput=function(){e.textContent='';};
-var go=add(A,el('button','gb full','Check answer'));
-go.onclick=function(){
-var a=ans.value.replace(/^\s+|\s+$/g,'').toLowerCase();
-if(!a){e.textContent='Please enter an answer';return;}
-if(a===security[k].a){
-famGate(true);
-}else{e.textContent='That answer does not match';ans.value='';}
-};
-ans.onkeydown=function(ev){if(ev.keyCode===13){go.onclick();}};
-var back=add(A,el('button','ob','Back'));
-back.style.marginTop='10px';
-back.onclick=famForgot;
-ans.focus();
+function loadMedia(box,id){
+if(mediaCache[id]){showMedia(box,mediaCache[id]);return;}
+box.innerHTML='';add(box,el('div','mut','Loading photo or video...'));
+api('GET','shared_ideas?select=media&id=eq.'+id).then(function(rows){
+mediaCache[id]=(rows[0]&&rows[0].media)||[];
+showMedia(box,mediaCache[id]);
+}).then(null,function(){
+box.innerHTML='';
+var b=add(box,el('button','ob','Could not load. Tap to try again'));
+b.onclick=function(){loadMedia(box,id);};
+});
 }
 function campShow(){
-var from=cur;
+var from=cur,last='';
+clearInterval(campTimer);
 A.innerHTML='';
 add(A,header(200));
-
 var nav=add(A,el('div','bar'));
 nav.style.marginTop='10px';
 nav.style.justifyContent='center';
+nav.style.gap='10px';
 var bk=add(nav,el('button','ob'));
-bk.innerHTML=icon('arrow-left')+' '+
-(from?'My vault':'Home');
-bk.onclick=function(){
-if(from){vault(from);}else{home();}
-};
-
+bk.innerHTML=icon('arrow-left')+' '+(from?'My vault':'Home');
+bk.onclick=famBack;
+var rf=add(nav,el('button','ob'));
+rf.innerHTML=icon('refresh')+' Refresh';
 var h=add(A,el('div','center'));
 h.style.marginTop='14px';
 add(h,el('div','gold big',FAM));
-add(h,el('div','mut',
-'Ray, Candi, Cassidy and Gillian. Ideas we chose to share.'));
-var n=0;
-for(var i=0;i<ORDER.length;i++){
-var k=ORDER[i];
-for(var j=0;j<data[k].length;j++){
-if(data[k][j].sh){shared(k,data[k][j],from);n++;}
+add(h,el('div','mut','Ray, Candi, Cassidy and Gillian. Ideas we chose to share.'));
+if(!from){add(h,el('div','mut note','Open your own vault first if you want to cheer or comment.'));}
+var note=add(A,el('div','err center'));
+var box=add(A,el('div'));
+add(box,el('div','mut note','Loading...'));
+function here(){return document.body.contains(box);}
+function draw(ideas,comments,cheers){
+box.innerHTML='';
+if(!ideas.length){
+add(box,el('div','mut note','Nothing shared yet. Open a vault and tap "Share to '+FAM+'" on an idea.'));
+}
+ideas.forEach(function(it){
+sharedCard(box,it,from,comments.filter(function(c){return c.idea_id===it.id;}),
+cheers.filter(function(c){return c.idea_id===it.id;}),load);
+});
+}
+function load(quiet){
+return Promise.all([
+api('GET','shared_ideas?select=id,author,body,media_count,idea_date,created_at&order=created_at.desc'),
+api('GET','idea_comments?select=*&order=created_at.asc'),
+api('GET','idea_cheers?select=*&order=author.asc')
+]).then(function(r){
+if(!here())return;
+note.textContent='';
+var sig=JSON.stringify(r);
+/* do not redraw while somebody is typing or watching */
+if(quiet===true&&(sig===last||box.querySelector('textarea')||playing()))return;
+last=sig;draw(r[0],r[1],r[2]);
+}).then(null,function(x){
+if(!here())return;
+if(x.kind==='login'){famGate(campShow,famBack);return;}
+note.textContent=errText(x);
+if(!last){box.innerHTML='';}
+});
+}
+function playing(){
+var v=box.querySelectorAll('video');
+for(var i=0;i<v.length;i++){if(!v[i].paused)return true;}
+return false;
+}
+rf.onclick=function(){
+if(box.querySelector('textarea')&&!confirm('Refresh now? What you are typing will be lost.'))return;
+load();
+};
+campTimer=setInterval(function(){
+if(!here()){clearInterval(campTimer);return;}
+if(!document.hidden){load(true);}
+},20000);
+load();
+}
+function sharedCard(parent,it,from,comments,cheers,reload){
+var d=add(parent,el('div','card shared-post'));
+var head=add(d,el('div','bar'));
+add(head,el('div','post-author',nameOf(it.author)));
+add(head,el('div','post-date',it.idea_date||day(it.created_at)));
+if(it.body){add(d,el('div','itxt')).innerHTML=linkify(it.body);}
+if(it.media_count>0){loadMedia(add(d,el('div','card-media')),it.id);}
+if(cheers.length){
+add(d,el('div','gold small','Cheered by '+cheers.map(function(c){return nameOf(c.author);}).join(', ')));
+}
+var err=el('div','err');
+function run(btn,p){
+btn.disabled=true;err.textContent='';
+p.then(function(){return reload();},function(x){btn.disabled=false;err.textContent=errText(x);});
+}
+function form(where,ph,label,text,act){
+var old=d.querySelector('.comment-box');
+if(old){
+if(old.querySelector('textarea').value&&!confirm('Discard what you were typing?'))return null;
+old.parentNode.removeChild(old);
+}
+var b=el('div','comment-box'),ta=add(b,el('textarea'));
+ta.placeholder=ph;ta.value=text||'';
+var br=add(b,el('div','row'));
+var ok=add(br,el('button','gb',label)),no=add(br,el('button','ob','Cancel'));
+ok.onclick=function(){
+var v=ta.value.replace(/^\s+|\s+$/g,'');
+if(v){run(ok,act(v));}
+};
+no.onclick=function(){b.parentNode.removeChild(b);};
+where.appendChild(b);
+autoGrow(ta,60);ta.focus();
+return br;
+}
+function post(parentId){return function(v){
+return api('POST','idea_comments',{idea_id:it.id,parent_id:parentId,author:from,body:v});
+};}
+function thread(where,parentId){
+comments.filter(function(c){return (c.parent_id||null)===parentId;}).forEach(function(c){
+var cd=add(where,el('div','comment'));
+add(cd,el('div','who',nameOf(c.author)));
+add(cd,el('div','ct',c.body));
+add(cd,el('div','cd',day(c.created_at)));
+if(from){
+var acts=add(cd,el('div'));acts.style.marginTop='6px';
+var slot=add(cd,el('div'));
+var rb=add(acts,el('button','reply-btn','Reply'));
+rb.onclick=function(){form(slot,'Reply to '+nameOf(c.author)+'...','Post','',post(c.id));};
+if(c.author===from){
+var ed=add(acts,el('button','cedit','Edit'));
+ed.onclick=function(){
+form(slot,'','Save',c.body,function(v){return api('PATCH','idea_comments?id=eq.'+c.id,{body:v});});
+};
+var dl=add(acts,el('button','cedit','Delete'));
+dl.onclick=function(){
+if(confirm('Delete this comment and any replies to it?')){run(dl,api('DELETE','idea_comments?id=eq.'+c.id));}
+};
 }
 }
-if(!n){
-add(A,el('div','mut note','Nothing shared yet. '+
-'Open a vault and tap "Share to '+FAM+'" on an idea.'));
+thread(cd,c.id);
+});
 }
+if(comments.length){thread(add(d,el('div','comments')),null);}
+if(from){
+var row=add(d,el('div','row'));
+if(from!==it.author&&!cheers.some(function(c){return c.author===from;})){
+var ch=add(row,el('button','ob'));
+ch.innerHTML=icon('flame')+' Cheer';
+ch.onclick=function(){run(ch,api('POST','idea_cheers',{idea_id:it.id,author:from}));};
+}
+var cb=add(row,el('button','ob'));
+cb.innerHTML=icon('message')+' Comment';
+var top=add(d,el('div'));
+cb.onclick=function(){form(top,'Write a comment...','Post','',post(null));};
+if(from===it.author){
+var rm=add(row,el('button','ob','Remove'));
+rm.onclick=function(){
+if(!confirm('Take this idea out of '+FAM+'? Its cheers and comments will be deleted.'))return;
+run(rm,api('DELETE','shared_ideas?id=eq.'+it.id).then(function(){
+data[from].forEach(function(x){if(x.rid===it.id){x.sh=false;delete x.rid;}});
+persist();
+}));
+};
+}
+}
+d.appendChild(err);
 }
 home();
 </script>
